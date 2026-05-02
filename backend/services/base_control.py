@@ -8,12 +8,9 @@ a smooth acceleration/deceleration controller at ~50 Hz.
 import asyncio
 import logging
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
-
-from lerobot.motors import Motor, MotorCalibration, MotorNormMode
-from lerobot.motors.feetech import FeetechMotorsBus, OperatingMode
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +45,21 @@ BASE_RADIUS = 0.125
 WHEEL_ANGLES_DEG = [240, 0, 120]
 
 
+def _load_lerobot_motors():
+    """Load lerobot motor classes only when hardware control is requested."""
+    try:
+        from lerobot.motors import Motor, MotorCalibration, MotorNormMode
+        from lerobot.motors.feetech import FeetechMotorsBus, OperatingMode
+    except ModuleNotFoundError as exc:
+        if exc.name == "lerobot":
+            raise RuntimeError(
+                "lerobot is not installed in this Python environment. "
+                "Activate the lerobot environment before using base control."
+            ) from exc
+        raise
+    return Motor, MotorCalibration, MotorNormMode, FeetechMotorsBus, OperatingMode
+
+
 def _degps_to_raw(degps: float) -> int:
     steps_per_deg = 4096.0 / 360.0
     speed_int = int(round(degps * steps_per_deg))
@@ -79,7 +91,7 @@ class BaseControlService:
     """Manages a single base-control session: connect, run control loop, disconnect."""
 
     def __init__(self):
-        self.bus: Optional[FeetechMotorsBus] = None
+        self.bus: Optional[Any] = None
         self.port: Optional[str] = None
         self._pressed_keys: set[str] = set()
         self._speed_index: int = 0
@@ -100,6 +112,7 @@ class BaseControlService:
 
     def detect_base_port(self, ports: list[str]) -> Optional[str]:
         """Try each port and return the first one where motors 7/8/9 all respond."""
+        Motor, _, MotorNormMode, FeetechMotorsBus, _ = _load_lerobot_motors()
         for port in ports:
             try:
                 bus = FeetechMotorsBus(
@@ -124,6 +137,8 @@ class BaseControlService:
         return None
 
     def connect(self, port: str) -> None:
+        Motor, MotorCalibration, MotorNormMode, FeetechMotorsBus, OperatingMode = _load_lerobot_motors()
+
         if self.is_connected:
             self.disconnect()
 

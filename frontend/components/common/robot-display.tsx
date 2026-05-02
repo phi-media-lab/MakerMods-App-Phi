@@ -45,6 +45,7 @@ export function useMotorState(logs: string[], isRunning: boolean) {
     }
 
     if (Object.keys(parsed).length > 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setMotors(parsed);
       setMotorOrder((prev) =>
         prev.length > 0 ? prev : Object.keys(parsed)

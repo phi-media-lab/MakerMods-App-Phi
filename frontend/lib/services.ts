@@ -1,9 +1,9 @@
 import type { PortInfo, CameraInfo, StartResponse, RecordingConfig, InferenceConfig, TrainingConfig, WizardState } from "./wizard-types";
+import { apiUrl } from "./client-url";
 import { validateBimanualCalibrationNames } from "./wizard-types";
 
 const USE_MOCK = false;
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+export type TeleoperationArm = "both" | "left" | "right";
 
 /** Structured error with an optional traceback and developer hint, returned from the backend. */
 export class DevError extends Error {
@@ -20,12 +20,12 @@ export class DevError extends Error {
 async function fetchAPI<T>(path: string, options?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, options);
+    res = await fetch(apiUrl(path), options);
   } catch {
     throw new DevError(
       "Cannot connect to backend server",
       undefined,
-      "The backend is not running. Start it with: python -m lerobot.webui.backend.main",
+      "The backend request could not be reached from the browser. Refresh the page and confirm the backend is listening on port 8000.",
     );
   }
   if (!res.ok) {
@@ -95,7 +95,8 @@ export const services = {
   },
 
   startTeleoperation: async (
-    displayData: boolean
+    displayData: boolean,
+    arm: TeleoperationArm = "both"
   ): Promise<StartResponse> => {
     if (USE_MOCK) {
       const mock = await import("./mock-data");
@@ -104,7 +105,7 @@ export const services = {
     return fetchAPI<StartResponse>("/api/teleoperation/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ display_data: displayData }),
+      body: JSON.stringify({ display_data: displayData, arm }),
     });
   },
 

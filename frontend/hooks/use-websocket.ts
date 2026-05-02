@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-
-const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
+import { websocketUrl } from "@/lib/client-url";
 
 export function useWebSocket(processId: string | null) {
   const [logs, setLogs] = useState<string[]>([]);
@@ -11,11 +10,10 @@ export function useWebSocket(processId: string | null) {
 
   useEffect(() => {
     if (!processId) {
-      setIsConnected(false);
       return;
     }
 
-    const ws = new WebSocket(`${WS_BASE}/ws/logs/${processId}`);
+    const ws = new WebSocket(websocketUrl(`/ws/logs/${processId}`));
     wsRef.current = ws;
 
     ws.onopen = () => setIsConnected(true);

@@ -52,41 +52,33 @@ const ENCODING_RE = /[Ee]ncoding (?:video|videos|remaining)/;
 const DONE_RE = /Stop recording|Exiting/;
 
 function useRecordingPhase(logs: string[], isRunning: boolean) {
-  const [phase, setPhase] = useState<RecordPhase>("idle");
-  const [currentEpisode, setCurrentEpisode] = useState<number | null>(null);
+  if (!isRunning) {
+    return { phase: "idle" as RecordPhase, currentEpisode: null };
+  }
 
-  useEffect(() => {
-    if (!isRunning) {
-      setPhase("idle");
-      return;
+  const tail = logs.slice(-30);
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const line = tail[i];
+
+    if (DONE_RE.test(line)) {
+      return { phase: "finalizing" as RecordPhase, currentEpisode: null };
     }
-
-    const tail = logs.slice(-30);
-    for (let i = tail.length - 1; i >= 0; i--) {
-      const line = tail[i];
-
-      if (DONE_RE.test(line)) {
-        setPhase("finalizing");
-        return;
-      }
-      if (ENCODING_RE.test(line)) {
-        setPhase("encoding");
-        return;
-      }
-      if (RESET_RE.test(line)) {
-        setPhase("resetting");
-        return;
-      }
-      const epMatch = line.match(EPISODE_RE);
-      if (epMatch) {
-        setPhase("recording");
-        setCurrentEpisode(parseInt(epMatch[1], 10));
-        return;
-      }
+    if (ENCODING_RE.test(line)) {
+      return { phase: "encoding" as RecordPhase, currentEpisode: null };
     }
-  }, [logs, isRunning]);
+    if (RESET_RE.test(line)) {
+      return { phase: "resetting" as RecordPhase, currentEpisode: null };
+    }
+    const epMatch = line.match(EPISODE_RE);
+    if (epMatch) {
+      return {
+        phase: "recording" as RecordPhase,
+        currentEpisode: parseInt(epMatch[1], 10),
+      };
+    }
+  }
 
-  return { phase, currentEpisode };
+  return { phase: "idle" as RecordPhase, currentEpisode: null };
 }
 
 // ---------------------------------------------------------------------------

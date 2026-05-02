@@ -15,10 +15,28 @@ router = APIRouter()
 config_manager = ConfigManager()
 
 
-def build_teleoperation_command(config, display_data: bool = True) -> list[str]:
+def _bimanual_base_id(base_id: str | None, default: str, arm: str) -> str:
+    return f"{base_id or default}_{arm}"
+
+
+def build_teleoperation_command(config, display_data: bool = True, arm: str = "both") -> list[str]:
     """Build teleoperation command from config."""
     if config.mode == "bimanual":
         bi = config.bimanual
+        if arm in {"left", "right"}:
+            follower_port = bi.left_follower_port if arm == "left" else bi.right_follower_port
+            leader_port = bi.left_leader_port if arm == "left" else bi.right_leader_port
+            return [
+                "lerobot-teleoperate",
+                "--robot.type=so101_follower",
+                f"--robot.port={follower_port}",
+                f"--robot.id={_bimanual_base_id(bi.follower_id, 'bimanual_follower', arm)}",
+                "--teleop.type=so101_leader",
+                f"--teleop.port={leader_port}",
+                f"--teleop.id={_bimanual_base_id(bi.leader_id, 'bimanual_leader', arm)}",
+                f"--display_data={str(display_data).lower()}",
+            ]
+
         # lerobot's bimanual wrappers derive sub-arm IDs by appending _left/_right
         # to the base id (e.g. id="follower" → left_id="follower_left").
         # The config stores per-arm calibration IDs, so we use the follower_id
@@ -49,10 +67,14 @@ def build_teleoperation_command(config, display_data: bool = True) -> list[str]:
         ]
 
 
-def _extract_ports(config) -> list[str]:
+def _extract_ports(config, arm: str = "both") -> list[str]:
     """Extract all serial ports from the current config."""
     if config.mode == "bimanual":
         bi = config.bimanual
+        if arm == "left":
+            return [p for p in [bi.left_follower_port, bi.left_leader_port] if p]
+        if arm == "right":
+            return [p for p in [bi.right_follower_port, bi.right_leader_port] if p]
         return [p for p in [
             bi.left_follower_port, bi.right_follower_port,
             bi.left_leader_port, bi.right_leader_port,
@@ -71,16 +93,16 @@ async def start_teleoperation(request: TeleoperationRequest):
 
         # Validate config
         if config.mode == "bimanual":
-            if not all(
-                [
-                    config.bimanual.left_follower_port,
-                    config.bimanual.left_leader_port,
-                    config.bimanual.right_follower_port,
-                    config.bimanual.right_leader_port,
-                ]
-            ):
+            required_ports = _extract_ports(config, request.arm)
+            required_count = 4 if request.arm == "both" else 2
+            if len(required_ports) != required_count:
                 raise HTTPException(
-                    status_code=400, detail="Bimanual mode requires all four ports to be configured"
+                    status_code=400,
+                    detail=(
+                        "Bimanual mode requires all four ports to be configured"
+                        if request.arm == "both"
+                        else f"Bimanual {request.arm} arm teleoperation requires that side's follower and leader ports"
+                    ),
                 )
         else:
             if not all([config.single_arm.follower_port, config.single_arm.leader_port]):
@@ -89,16 +111,19 @@ async def start_teleoperation(request: TeleoperationRequest):
                 )
 
         # Acquire port locks
-        ports = _extract_ports(config)
+        ports = _extract_ports(config, request.arm)
         try:
             await port_lock_manager.acquire(ports, owner="teleoperation", mode="subprocess")
         except PortInUseError as e:
             raise HTTPException(status_code=409, detail={"message": str(e), "owner": e.owner, "port": e.port})
 
-        command = build_teleoperation_command(config, display_data=True)
-        process_id = await process_manager.start_process(
-            command, "teleoperation", env={"RERUN": "off"}
+        command = build_teleoperation_command(
+            config,
+            display_data=request.display_data,
+            arm=request.arm,
         )
+        env = None if request.display_data else {"RERUN": "off"}
+        process_id = await process_manager.start_process(command, "teleoperation", env=env)
 
         # Register process→ports mapping for release on stop
         await port_lock_manager.register_process(process_id, ports)

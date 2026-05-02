@@ -20,9 +20,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { services } from "@/lib/services";
+import { websocketUrl } from "@/lib/client-url";
 import { useWizard } from "../wizard-provider";
-
-const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
 
 const DIRECTION_KEYS = new Set(["i", "k", "j", "l", "u", "o", "n", "m"]);
 
@@ -115,7 +114,7 @@ export function BaseControlPanel({
   // WebSocket connection for real-time key streaming
   function connectWebSocket() {
     if (wsRef.current) return;
-    const ws = new WebSocket(`${WS_BASE}/ws/base-control`);
+    const ws = new WebSocket(websocketUrl("/ws/base-control"));
     wsRef.current = ws;
 
     ws.onopen = () => setWsConnected(true);

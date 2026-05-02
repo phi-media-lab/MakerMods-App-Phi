@@ -8,10 +8,6 @@ Provides direct motor bus access for the two-step manual calibration flow:
 import json
 import logging
 from pathlib import Path
-from typing import Optional
-
-from lerobot.motors import Motor, MotorCalibration, MotorNormMode
-from lerobot.motors.feetech import FeetechMotorsBus, OperatingMode
 
 logger = logging.getLogger(__name__)
 
@@ -20,14 +16,30 @@ MOTOR_NAMES = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wri
 MOTOR_IDS = {name: i + 1 for i, name in enumerate(MOTOR_NAMES)}
 
 
+def _load_lerobot_motors():
+    """Load lerobot motor classes only when manual calibration is requested."""
+    try:
+        from lerobot.motors import Motor, MotorCalibration, MotorNormMode
+        from lerobot.motors.feetech import FeetechMotorsBus, OperatingMode
+    except ModuleNotFoundError as exc:
+        if exc.name == "lerobot":
+            raise RuntimeError(
+                "lerobot is not installed in this Python environment. "
+                "Activate the lerobot environment before using manual calibration."
+            ) from exc
+        raise
+    return Motor, MotorCalibration, MotorNormMode, FeetechMotorsBus, OperatingMode
+
+
 class ManualCalibrationService:
     """Service for step-by-step manual calibration via WebSocket."""
 
     def __init__(self):
         self.calibration_base_path = Path.home() / ".cache" / "huggingface" / "lerobot" / "calibration"
 
-    def create_bus(self, port: str) -> FeetechMotorsBus:
+    def create_bus(self, port: str):
         """Create and connect a FeetechMotorsBus with all 6 SO101 motors."""
+        Motor, _, MotorNormMode, FeetechMotorsBus, OperatingMode = _load_lerobot_motors()
         motors = {}
         for name in MOTOR_NAMES:
             norm_mode = MotorNormMode.RANGE_0_100 if name == "gripper" else MotorNormMode.RANGE_M100_100
@@ -39,7 +51,7 @@ class ManualCalibrationService:
             bus.write("Operating_Mode", motor, OperatingMode.POSITION.value)
         return bus
 
-    def set_homing(self, bus: FeetechMotorsBus) -> dict[str, int]:
+    def set_homing(self, bus) -> dict[str, int]:
         """Set homing offsets so current position maps to encoder midpoint.
 
         This is step 1 of calibration — the arm should be in its middle position.
@@ -49,7 +61,7 @@ class ManualCalibrationService:
         """
         return bus.set_half_turn_homings()
 
-    def read_positions(self, bus: FeetechMotorsBus) -> dict[str, int]:
+    def read_positions(self, bus) -> dict[str, int]:
         """Read current encoder positions for all motors.
 
         Returns:
@@ -89,8 +101,9 @@ class ManualCalibrationService:
         logger.info(f"Calibration saved to {cal_path}")
         return cal_path
 
-    def write_calibration_to_bus(self, bus: FeetechMotorsBus, calibration_data: dict):
+    def write_calibration_to_bus(self, bus, calibration_data: dict):
         """Write calibration values to motor EEPROM using an existing bus."""
+        _, MotorCalibration, _, _, _ = _load_lerobot_motors()
         cal_dict = {}
         for name, data in calibration_data.items():
             cal_dict[name] = MotorCalibration(
@@ -105,6 +118,7 @@ class ManualCalibrationService:
 
     def write_calibration_to_motors(self, port: str, calibration_data: dict):
         """Write calibration values to motor EEPROM (opens a fresh bus)."""
+        Motor, _, MotorNormMode, FeetechMotorsBus, _ = _load_lerobot_motors()
         motor_names = list(calibration_data.keys())
         motors = {}
         for name in motor_names:

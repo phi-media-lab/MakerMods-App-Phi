@@ -1,4 +1,5 @@
 // Types inlined from former types.ts (kept for real API usage when USE_MOCK=false)
+import { apiUrl } from "@/lib/client-url";
 
 interface CameraConfig {
   index: number;
@@ -108,10 +109,8 @@ interface StartResponse {
   message: string;
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
 async function fetchAPI<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(apiUrl(path), {
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -151,7 +150,7 @@ export const api = {
         body: JSON.stringify(indices ?? null),
       }),
     getPreviewUrl: (index: number) =>
-      `${API_BASE}/api/setup/cameras/preview/${index}`,
+      apiUrl(`/api/setup/cameras/preview/${index}`),
   },
 
   calibration: {
@@ -176,7 +175,7 @@ export const api = {
   },
 
   teleoperation: {
-    start: (params: { display_data: boolean }) =>
+    start: (params: { display_data: boolean; arm?: "both" | "left" | "right" }) =>
       fetchAPI<StartResponse>("/api/teleoperation/start", {
         method: "POST",
         body: JSON.stringify(params),

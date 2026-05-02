@@ -1,9 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
+import { apiUrl, websocketUrl } from "@/lib/client-url";
 
 export type AutoCalPhase = "idle" | "running" | "stopped" | "error";
 
@@ -50,7 +48,7 @@ export function useAutoCalibration() {
     const pid = state.processId;
     if (!pid) return;
 
-    const ws = new WebSocket(`${WS_BASE}/ws/logs/${pid}`);
+    const ws = new WebSocket(websocketUrl(`/ws/logs/${pid}`));
     wsRef.current = ws;
 
     ws.onopen = () => {
@@ -86,7 +84,7 @@ export function useAutoCalibration() {
 
     const poll = setInterval(async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/teleoperation/status/${pid}`);
+        const res = await fetch(apiUrl(`/api/teleoperation/status/${pid}`));
         if (!res.ok) return;
         const status = await res.json();
         if (status.state === "stopped" || status.state === "error") {
@@ -112,7 +110,7 @@ export function useAutoCalibration() {
     setState({ ...INITIAL_STATE, phase: "running" });
 
     try {
-      const res = await fetch(`${API_BASE}/api/calibration/auto/start`, {
+      const res = await fetch(apiUrl("/api/calibration/auto/start"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ port, device_id: deviceId }),
@@ -137,7 +135,7 @@ export function useAutoCalibration() {
   const stop = useCallback(async () => {
     if (!state.processId) return;
     try {
-      await fetch(`${API_BASE}/api/calibration/auto/stop/${state.processId}`, {
+      await fetch(apiUrl(`/api/calibration/auto/stop/${state.processId}`), {
         method: "POST",
       });
       setState((s) => ({ ...s, phase: "stopped" }));
@@ -148,7 +146,7 @@ export function useAutoCalibration() {
 
   const completeAndSave = useCallback(async (deviceId: string, category: string = "robots", robotType: string = "so101_follower") => {
     try {
-      const res = await fetch(`${API_BASE}/api/calibration/auto/complete/${deviceId}`, {
+      const res = await fetch(apiUrl(`/api/calibration/auto/complete/${deviceId}`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ category, robot_type: robotType }),

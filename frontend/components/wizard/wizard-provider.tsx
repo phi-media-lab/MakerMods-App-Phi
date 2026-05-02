@@ -108,7 +108,7 @@ function computeCompletedSteps(state: WizardState): boolean[] {
 
 // Reset steps from a given index onwards
 function resetStepsFrom(state: WizardState, fromStep: number): WizardState {
-  let s = { ...state };
+  const s = { ...state };
 
   if (fromStep <= 1) {
     s.detectedPorts = [];

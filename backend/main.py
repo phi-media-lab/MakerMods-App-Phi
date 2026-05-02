@@ -1,11 +1,44 @@
 """FastAPI main application for LeRobot Web UI."""
 
+import os
+import sys
+from pathlib import Path
+
+
+def _ensure_rocm_library_path() -> None:
+    """Restart once with ROCm libraries visible to the dynamic linker."""
+    rocm_lib_dirs = [
+        str(path)
+        for path in [Path("/opt/rocm/lib"), *Path("/opt").glob("rocm-*/lib")]
+        if path.exists()
+    ]
+    if not rocm_lib_dirs:
+        return
+
+    ld_parts = (
+        os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+        if os.environ.get("LD_LIBRARY_PATH")
+        else []
+    )
+    missing = [path for path in rocm_lib_dirs if path not in ld_parts]
+    if not missing or os.environ.get("MAKERMODS_ROCM_REEXEC") == "1":
+        return
+
+    os.environ["LD_LIBRARY_PATH"] = os.pathsep.join([*missing, *ld_parts])
+    os.environ["MAKERMODS_ROCM_REEXEC"] = "1"
+    module_name = __spec__.name if __spec__ and __spec__.name else None
+    if module_name:
+        os.execv(sys.executable, [sys.executable, "-m", module_name, *sys.argv[1:]])
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+_ensure_rocm_library_path()
+
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pathlib import Path
 
 from backend.services.config_manager import ConfigManager
 from backend.services.process_manager import process_manager

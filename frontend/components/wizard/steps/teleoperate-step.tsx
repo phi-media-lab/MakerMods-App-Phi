@@ -19,13 +19,18 @@ import { Label } from "@/components/ui/label";
 import { LogViewer } from "@/components/common/log-viewer";
 import { useMotorState, MotorPanel, CameraFeedPanel } from "@/components/common/robot-display";
 import { useWebSocket } from "@/hooks/use-websocket";
-import { services } from "@/lib/services";
+import { services, type TeleoperationArm } from "@/lib/services";
 import { validateBimanualCalibrationNames } from "@/lib/wizard-types";
 import { useWizard } from "../wizard-provider";
 import { StepCard } from "../step-card";
 import { BaseControlPanel } from "./base-control-panel";
 
 type TeleState = "idle" | "starting" | "running" | "error" | "stopped";
+const TELEOP_ARM_LABELS: Record<TeleoperationArm, string> = {
+  both: "Both",
+  left: "Left",
+  right: "Right",
+};
 
 export function TeleoperateStep() {
   const { state, dispatch, allPriorStepsComplete } = useWizard();
@@ -35,6 +40,7 @@ export function TeleoperateStep() {
   const [showLogs, setShowLogs] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showCameras, setShowCameras] = useState(false);
+  const [teleopArm, setTeleopArm] = useState<TeleoperationArm>("both");
   const [baseConnected, setBaseConnected] = useState(false);
   const priorComplete = allPriorStepsComplete(4);
 
@@ -101,7 +107,10 @@ export function TeleoperateStep() {
       await services.saveConfig(state);
       // Release any MJPEG camera streams so the subprocess can access them
       await services.stopCameraStreams().catch(() => {});
-      const res = await services.startTeleoperation(false);
+      const res = await services.startTeleoperation(
+        false,
+        state.robotMode === "bimanual" ? teleopArm : "both"
+      );
       dispatch({ type: "SET_TELE_PROCESS_ID", id: res.process_id });
       setTeleState("running");
       startPolling(res.process_id);
@@ -134,6 +143,10 @@ export function TeleoperateStep() {
   const isError = teleState === "error";
   const isStarting = teleState === "starting";
   const armTeleopActive = isRunning || isStarting;
+  const startLabel =
+    state.robotMode === "bimanual"
+      ? `Start ${TELEOP_ARM_LABELS[teleopArm]} Teleoperation`
+      : "Start Teleoperation";
   const { motors, motorOrder, frequency } = useMotorState(logs, isRunning);
   const summaryItems = buildSummary(state);
 
@@ -208,6 +221,27 @@ export function TeleoperateStep() {
             leader arm(s).
           </p>
 
+          {state.robotMode === "bimanual" && (
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Arm</Label>
+              <div className="inline-flex rounded-md border bg-background p-0.5">
+                {(["both", "left", "right"] as TeleoperationArm[]).map((arm) => (
+                  <Button
+                    key={arm}
+                    type="button"
+                    variant={teleopArm === arm ? "secondary" : "ghost"}
+                    size="sm"
+                    className="h-8 rounded-sm px-3 text-xs"
+                    disabled={isRunning || isStarting}
+                    onClick={() => setTeleopArm(arm)}
+                  >
+                    {TELEOP_ARM_LABELS[arm]}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Running state */}
           {isRunning && (
             <div className="space-y-3">
@@ -272,7 +306,7 @@ export function TeleoperateStep() {
                 ) : (
                   <Play className="mr-2 h-4 w-4" />
                 )}
-                {isStarting ? "Starting..." : "Start Teleoperation"}
+                {isStarting ? "Starting..." : startLabel}
               </Button>
             </>
           )}
@@ -357,6 +391,22 @@ function diagnoseFromLogs(logs: string[]): {
       description: `The calibration file for "${arm}" doesn't match the values stored in the motor, or no calibration file was found. This triggers an interactive re-calibration that cannot run from the UI.`,
       suggestion:
         "Go back to the Calibration step and re-calibrate this arm. This will update both the file and the motor's internal values.",
+    };
+  }
+
+  if (
+    (joined.includes("Serial device") && joined.includes("disappeared or reset")) ||
+    joined.includes("Input/output error") ||
+    joined.includes("No such device")
+  ) {
+    const portMatch = joined.match(/Serial device '([^']+)' disappeared or reset/);
+    const port = portMatch?.[1] ?? "one of the configured serial ports";
+    return {
+      title: "USB serial device reset or disconnected",
+      description:
+        `The serial adapter for ${port} disappeared while teleoperation was running. This usually means the USB hub, cable, or device power reset during communication.`,
+      suggestion:
+        "Move the affected arm controller to a powered hub or a direct USB port, keep cameras on a separate hub, then re-scan ports and restart teleoperation.",
     };
   }
 

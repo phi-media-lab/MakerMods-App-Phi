@@ -15,6 +15,13 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+OWNER_STALE_TIMEOUT_SECONDS = {
+    # Wiggle is bounded by a 15s worker timeout. If the browser request is
+    # interrupted while an unstable USB hub resets, clear the stale UI lock on
+    # the next acquisition attempt.
+    "wiggle": 30,
+}
+
 
 class PortInUseError(Exception):
     """Raised when a port is already in use by another feature."""
@@ -57,6 +64,23 @@ class PortLockManager:
         except (OSError, ValueError):
             return port
 
+    def _release_stale_leases_locked(self) -> None:
+        now = datetime.now()
+        stale_ports = [
+            port
+            for port, lease in self._leases.items()
+            if lease.owner in OWNER_STALE_TIMEOUT_SECONDS
+            and (now - lease.acquired_at).total_seconds() > OWNER_STALE_TIMEOUT_SECONDS[lease.owner]
+        ]
+        for port in stale_ports:
+            lease = self._leases.pop(port)
+            logger.warning(
+                "Released stale port lock: %s by %s (%s)",
+                lease.port,
+                lease.owner,
+                lease.mode,
+            )
+
     async def acquire(
         self,
         ports: list[str],
@@ -78,6 +102,8 @@ class PortLockManager:
         normalized = [self._normalize(p) for p in ports]
 
         async with self._lock:
+            self._release_stale_leases_locked()
+
             # Check all ports first (all-or-nothing)
             for norm, raw in zip(normalized, ports):
                 if norm in self._leases:
@@ -173,7 +199,7 @@ class PortLockManager:
         try:
             yield
         finally:
-            await self.release(ports)
+            await asyncio.shield(self.release(ports))
 
 
 # Global singleton

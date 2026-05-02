@@ -154,7 +154,9 @@ function NewCalibrationPanel({
 
   // Keep a ref to calibrationFiles so the effect below doesn't go stale
   const calibrationFilesRef = useRef(wizState.calibrationFiles);
-  calibrationFilesRef.current = wizState.calibrationFiles;
+  useEffect(() => {
+    calibrationFilesRef.current = wizState.calibrationFiles;
+  }, [wizState.calibrationFiles]);
 
   // When calibration is saved, update the wizard selection to the actual filename
   useEffect(() => {
@@ -382,7 +384,9 @@ function AutoCalibrationPanel({
   const port = wizState.portAssignments[role];
 
   const calibrationFilesRef = useRef(wizState.calibrationFiles);
-  calibrationFilesRef.current = wizState.calibrationFiles;
+  useEffect(() => {
+    calibrationFilesRef.current = wizState.calibrationFiles;
+  }, [wizState.calibrationFiles]);
 
   const [logsOpen, setLogsOpen] = useState(false);
   const isRunning = autoState.phase === "running";

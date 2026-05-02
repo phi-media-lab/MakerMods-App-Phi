@@ -6,6 +6,7 @@ copies the saved calibration file to the standard so101_follower path so it's
 visible to the rest of the UI.
 """
 
+import importlib.util
 import logging
 import shutil
 import sys
@@ -16,6 +17,8 @@ from backend.services.process_manager import process_manager
 logger = logging.getLogger(__name__)
 
 CALIBRATION_BASE = Path.home() / ".cache" / "huggingface" / "lerobot" / "calibration"
+MEASURE_RANGES_MODULE = "lerobot.scripts.lerobot_measure_feetech_ranges"
+LEGACY_AUTO_CALIBRATION_MODULE = "lerobot.scripts.lerobot_auto_calibrate_feetech"
 
 
 class AutoCalibrationService:
@@ -35,9 +38,27 @@ class AutoCalibrationService:
         Returns:
             Command as list of strings.
         """
+        if importlib.util.find_spec(MEASURE_RANGES_MODULE) is not None:
+            return [
+                sys.executable,
+                "-m", MEASURE_RANGES_MODULE,
+                "--port", port,
+                "--id", device_id,
+            ]
+
+        if importlib.util.find_spec(LEGACY_AUTO_CALIBRATION_MODULE) is None:
+            raise RuntimeError(
+                "Auto Calibration requires the MakerMods LeRobot auto-calibration "
+                f"module '{MEASURE_RANGES_MODULE}', but it is not installed in "
+                f"the current Python environment ({sys.executable}). The installed "
+                "lerobot package only provides manual calibration. Use Manual "
+                "Calibration, or install/reinstall the MakerMods LeRobot fork in "
+                "this environment."
+            )
+
         return [
             sys.executable,
-            "-m", "lerobot.scripts.lerobot_auto_calibrate_feetech",
+            "-m", LEGACY_AUTO_CALIBRATION_MODULE,
             "--port", port,
             "--save",
             "--robot-id", device_id,
@@ -81,14 +102,17 @@ class AutoCalibrationService:
         Returns:
             Path to the copied file, or None if source doesn't exist.
         """
+        dst_dir = CALIBRATION_BASE / category / robot_type
+        dst = dst_dir / f"{device_id}.json"
+        if dst.exists():
+            return dst
+
         src = CALIBRATION_BASE / "robots" / "so_follower" / f"{device_id}.json"
         if not src.exists():
             logger.warning(f"Auto-calibration source file not found: {src}")
             return None
 
-        dst_dir = CALIBRATION_BASE / category / robot_type
         dst_dir.mkdir(parents=True, exist_ok=True)
-        dst = dst_dir / f"{device_id}.json"
         shutil.copy2(src, dst)
         logger.info(f"Copied calibration: {src} -> {dst}")
         return dst

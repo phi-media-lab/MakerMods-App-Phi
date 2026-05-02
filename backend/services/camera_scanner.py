@@ -2,6 +2,7 @@
 
 import json
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -91,6 +92,89 @@ class CameraScannerService:
         except Exception:
             return []
 
+    @staticmethod
+    def _get_linux_video_properties(device: Path) -> dict[str, str]:
+        """Read udev properties for a Linux V4L2 device."""
+        try:
+            result = subprocess.run(
+                ["udevadm", "info", "--query=property", f"--name={device}"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+        except Exception:
+            return {}
+
+        properties = {}
+        for line in result.stdout.splitlines():
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            properties[key] = value
+        return properties
+
+    @staticmethod
+    def _is_builtin_linux_camera(properties: dict[str, str]) -> bool:
+        """Best-effort detection for laptop built-in cameras on Linux."""
+        text = " ".join(
+            properties.get(key, "")
+            for key in ["ID_MODEL", "ID_V4L_PRODUCT", "ID_SERIAL", "ID_VENDOR"]
+        ).lower()
+        return any(term in text for term in ["integrated", "built-in", "builtin"])
+
+    def _list_linux_cameras(self, exclude_builtin: bool = False) -> List[CameraInfo]:
+        """List real Linux V4L2 capture devices.
+
+        Many USB cameras expose two /dev/video* nodes: one capture node and one
+        metadata/control node. Only nodes with ID_V4L_CAPABILITIES=:capture:
+        should be presented to the UI and passed to lerobot.
+        """
+        cameras: list[CameraInfo] = []
+
+        def device_index(device: Path) -> int:
+            match = re.search(r"video(\d+)$", device.name)
+            return int(match.group(1)) if match else -1
+
+        for device in sorted(Path("/dev").glob("video*"), key=device_index):
+            index = device_index(device)
+            if index < 0:
+                continue
+
+            properties = self._get_linux_video_properties(device)
+            capabilities = properties.get("ID_V4L_CAPABILITIES", "")
+            if ":capture:" not in capabilities:
+                continue
+
+            is_builtin = self._is_builtin_linux_camera(properties)
+            if exclude_builtin and is_builtin:
+                continue
+
+            cap = cv2.VideoCapture(str(device), cv2.CAP_V4L2)
+            if not cap.isOpened():
+                cap.release()
+                continue
+
+            ret, _ = cap.read()
+            cap.release()
+            if not ret:
+                continue
+
+            product = (
+                properties.get("ID_V4L_PRODUCT")
+                or properties.get("ID_MODEL")
+                or f"Camera {index}"
+            )
+            cameras.append(
+                CameraInfo(
+                    index=index,
+                    name=f"{product} ({device})",
+                    backend="opencv",
+                    is_builtin=is_builtin,
+                )
+            )
+
+        return cameras
+
     def list_cameras(self, max_cameras: int = 10, exclude_builtin: bool = False) -> List[CameraInfo]:
         """List all available OpenCV cameras.
 
@@ -107,6 +191,9 @@ class CameraScannerService:
         Returns:
             List of CameraInfo objects for detected cameras.
         """
+        if platform.system() == "Linux":
+            return self._list_linux_cameras(exclude_builtin=exclude_builtin)
+
         # Use system_profiler count to limit scan range (avoids "out of bound" errors)
         system_cameras = self._get_system_camera_info()
         scan_limit = len(system_cameras) if system_cameras else max_cameras
@@ -117,15 +204,17 @@ class CameraScannerService:
             cap = cv2.VideoCapture(index)
 
             if cap.isOpened():
+                ret, _ = cap.read()
                 cap.release()
-                cameras.append(
-                    CameraInfo(
-                        index=index,
-                        name=f"Camera {index}",
-                        backend="opencv",
-                        is_builtin=False,
+                if ret:
+                    cameras.append(
+                        CameraInfo(
+                            index=index,
+                            name=f"Camera {index}",
+                            backend="opencv",
+                            is_builtin=False,
+                        )
                     )
-                )
 
         return cameras
 

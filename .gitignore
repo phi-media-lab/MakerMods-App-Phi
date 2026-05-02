@@ -22,12 +22,14 @@ webui_config.json
 
 # Env
 .env*
+.venv/
 
 # Build
 *.tsbuildinfo
 next-env.d.ts
 
 outputs/
+.run-logs/
 
 # Local docs (not shared with users)
 PROGRESS.md

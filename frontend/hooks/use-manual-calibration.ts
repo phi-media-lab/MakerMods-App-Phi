@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-
-const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
+import { websocketUrl } from "@/lib/client-url";
 
 export interface MotorValues {
   pos: number;
@@ -62,9 +61,7 @@ export function useManualCalibration() {
 
       setState({ ...INITIAL_STATE, phase: "connecting" });
 
-      const ws = new WebSocket(
-        `${WS_BASE}/api/calibration/manual/ws`
-      );
+      const ws = new WebSocket(websocketUrl("/api/calibration/manual/ws"));
       wsRef.current = ws;
 
       ws.onopen = () => {

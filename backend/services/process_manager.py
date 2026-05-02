@@ -4,9 +4,11 @@ import asyncio
 import os
 import re
 import signal
+import sys
 import uuid
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 from typing import AsyncGenerator, Dict, Optional
 
 # Regex to strip ANSI escape sequences from subprocess output
@@ -64,19 +66,53 @@ class ProcessManager:
         # (otherwise Python uses block buffering when stdout is not a TTY).
         proc_env = os.environ.copy()
         proc_env["PYTHONUNBUFFERED"] = "1"
+        python_bin_dir = os.path.dirname(sys.executable)
+        path_parts = proc_env.get("PATH", "").split(os.pathsep) if proc_env.get("PATH") else []
+        if python_bin_dir and python_bin_dir not in path_parts:
+            proc_env["PATH"] = os.pathsep.join([python_bin_dir, *path_parts])
+        repo_root = str(Path(__file__).resolve().parents[2])
+        pythonpath_parts = (
+            proc_env.get("PYTHONPATH", "").split(os.pathsep)
+            if proc_env.get("PYTHONPATH")
+            else []
+        )
+        if repo_root not in pythonpath_parts:
+            proc_env["PYTHONPATH"] = os.pathsep.join([repo_root, *pythonpath_parts])
+        rocm_lib_dirs = [
+            str(path)
+            for path in [Path("/opt/rocm/lib"), *Path("/opt").glob("rocm-*/lib")]
+            if path.exists()
+        ]
+        if rocm_lib_dirs:
+            ld_parts = (
+                proc_env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+                if proc_env.get("LD_LIBRARY_PATH")
+                else []
+            )
+            proc_env["LD_LIBRARY_PATH"] = os.pathsep.join([
+                *[path for path in rocm_lib_dirs if path not in ld_parts],
+                *ld_parts,
+            ])
         if env:
             proc_env.update(env)
 
         # Create subprocess with pipes for stdout/stderr.
         # Pipe stdin so we can feed newlines — this auto-accepts calibration
         # prompts like "Press ENTER to use provided calibration file".
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,  # Merge stderr into stdout
-            env=proc_env,
-        )
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,  # Merge stderr into stdout
+                env=proc_env,
+            )
+        except FileNotFoundError as exc:
+            executable = command[0] if command else "<empty command>"
+            raise FileNotFoundError(
+                f"Command not found: {executable}. Start the backend with the Python "
+                f"environment where lerobot is installed. Current Python: {sys.executable}"
+            ) from exc
 
         # Send a few newlines to satisfy any interactive prompts, then close stdin
         if process.stdin:
@@ -211,6 +247,25 @@ class ProcessManager:
         else:
             state = ProcessState.RUNNING
 
+        error_message = process_info.error_message
+        if state == ProcessState.ERROR and not error_message:
+            serial_reset_log = next(
+                (
+                    log
+                    for log in reversed(process_info.logs)
+                    if ("Serial device" in log and "disappeared or reset" in log)
+                    or "Input/output error" in log
+                    or "No such device" in log
+                ),
+                None,
+            )
+            last_log = process_info.logs[-1] if process_info.logs else None
+            error_message = (
+                serial_reset_log
+                or last_log
+                or f"Process exited with code {process_info.process.returncode}"
+            )
+
         uptime_seconds = None
         if state == ProcessState.RUNNING:
             uptime_seconds = (datetime.now() - process_info.started_at).total_seconds()
@@ -223,7 +278,7 @@ class ProcessManager:
             started_at=process_info.started_at,
             stopped_at=process_info.stopped_at,
             uptime_seconds=uptime_seconds,
-            error_message=process_info.error_message,
+            error_message=error_message,
         )
 
     async def get_logs(self, process_id: str, last_n: Optional[int] = None) -> list[str]:

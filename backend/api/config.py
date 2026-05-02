@@ -9,12 +9,14 @@ router = APIRouter()
 config_manager = ConfigManager()
 
 
+@router.get("", response_model=Config)
 @router.get("/", response_model=Config)
 async def get_config():
     """Get current configuration."""
     return config_manager.load_config()
 
 
+@router.post("", response_model=Config)
 @router.post("/", response_model=Config)
 async def save_config(config: Config):
     """Save configuration."""
@@ -25,6 +27,7 @@ async def save_config(config: Config):
         raise HTTPException(status_code=500, detail=f"Failed to save config: {e}")
 
 
+@router.delete("", response_model=Config)
 @router.delete("/", response_model=Config)
 async def reset_config():
     """Reset configuration to defaults."""

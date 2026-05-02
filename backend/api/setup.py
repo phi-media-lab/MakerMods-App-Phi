@@ -1,11 +1,13 @@
 """Setup API endpoints for ports and cameras."""
 
 import asyncio
+import errno
 import logging
 import multiprocessing as mp
 import threading
 import time
 import traceback as tb
+from queue import Empty
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -29,16 +31,113 @@ class WiggleRequest(BaseModel):
     port: str
 
 
+class WiggleWorkerError(RuntimeError):
+    """Error raised by the isolated wiggle worker process."""
+
+    def __init__(self, message: str, traceback: str = "", hint: Optional[str] = None):
+        super().__init__(message)
+        self.traceback = traceback
+        self.hint = hint
+
+
+SERIAL_IO_HINT = (
+    "Serial I/O error while talking to the gripper. The selected port may have "
+    "reset/disconnected, be the wrong USB device, or the arm/controller may "
+    "have lost power. Unplug and replug the USB controller and arm power, scan "
+    "ports again, and make sure no calibration or teleoperation process is "
+    "using this port."
+)
+
+
+def _is_serial_io_error(e: Exception) -> bool:
+    """Return True for Linux USB serial EIO failures surfaced by pyserial/termios."""
+    msg = str(e).lower()
+    return (
+        getattr(e, "errno", None) == errno.EIO
+        or (e.args and e.args[0] == errno.EIO)
+        or "input/output error" in msg
+        or "tcdrain" in msg
+        or "device disconnected" in msg
+        or "returned no data" in msg
+    )
+
+
 def _get_error_hint(e: Exception) -> Optional[str]:
     """Return a human-friendly hint for common SO101/Feetech errors."""
     msg = str(e).lower()
+    if _is_serial_io_error(e):
+        return SERIAL_IO_HINT
+    if "input voltage error" in msg:
+        return "Motor input voltage error. Check that the arm power supply is connected, switched on, and providing the correct voltage. If power is connected, try unplugging and replugging the arm power before retrying."
     if "missing motor ids" in msg or "motor check failed" in msg:
         return "Motor not found on this port. Select a different port or check that the correct arm is connected and powered on."
+    if "could not connect on port" in msg or "try running `lerobot-find-port`" in msg:
+        return "Could not connect to a Feetech motor on this port. Select a different port, reconnect USB, and check that the arm power is on."
     if "no status packet" in msg or "txrxresult" in msg:
         return "This error usually means the arm is not powered on. Make sure the motor power supply is connected and switched on, then try again."
     if "could not open port" in msg or "serialexception" in msg or "permission denied" in msg:
         return "Port unavailable — it may already be in use by another process."
     return None
+
+
+def _reset_serial_buffers(port_handler) -> None:
+    if hasattr(port_handler, "is_using"):
+        port_handler.is_using = False
+    serial_port = getattr(port_handler, "ser", None)
+    if serial_port is None:
+        return
+    for method_name in ("reset_output_buffer", "reset_input_buffer"):
+        method = getattr(serial_port, method_name, None)
+        if method is None:
+            continue
+        try:
+            method()
+        except Exception:
+            logger.debug("Failed to reset serial buffer with %s", method_name, exc_info=True)
+
+
+def _make_clear_port_tolerant(bus, port: str) -> None:
+    """Avoid failing a wiggle only because pyserial tcdrain reports EIO."""
+    port_handler = getattr(bus, "port_handler", None)
+    if port_handler is None or getattr(port_handler, "_makermods_tolerant_clear", False):
+        return
+
+    original_clear_port = port_handler.clearPort
+
+    def clear_port() -> None:
+        try:
+            original_clear_port()
+        except Exception as e:
+            if not _is_serial_io_error(e):
+                raise
+            port_handler.is_using = False
+            logger.warning("Serial drain failed on %s before packet write: %s", port, e)
+            _reset_serial_buffers(port_handler)
+
+    port_handler.clearPort = clear_port
+    port_handler._makermods_tolerant_clear = True
+
+
+def _write_gripper_goal(bus, port: str, value: int) -> None:
+    last_error: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            bus.write("Goal_Position", "gripper", value, normalize=False, num_retry=1)
+            return
+        except Exception as e:
+            if not _is_serial_io_error(e):
+                raise
+            last_error = e
+            logger.warning(
+                "Serial I/O error writing gripper goal on %s (attempt %s/3): %s",
+                port,
+                attempt + 1,
+                e,
+            )
+            _reset_serial_buffers(bus.port_handler)
+            time.sleep(0.2)
+
+    raise RuntimeError(f"Serial I/O error while writing to gripper on {port}: {last_error}") from last_error
 
 
 @router.get("/ports", response_model=List[PortInfo])
@@ -61,7 +160,10 @@ async def list_cameras(exclude_builtin: bool = False):
         # Stop any active MJPEG streams first — the scan opens cv2.VideoCapture
         # for each index, which conflicts with streams in the same process.
         await asyncio.to_thread(_stop_all_streams)
-        return await asyncio.to_thread(camera_scanner.list_cameras, exclude_builtin)
+        return await asyncio.to_thread(
+            camera_scanner.list_cameras,
+            exclude_builtin=exclude_builtin,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to list cameras: {e}")
 
@@ -107,11 +209,19 @@ def _wiggle_gripper_sync(port: str) -> None:
         port=port,
         motors={"gripper": Motor(6, "sts3215", MotorNormMode.RANGE_0_100)},
     )
+    _make_clear_port_tolerant(bus, port)
+    connected = False
     try:
         bus.connect()
+        connected = True
 
         # Read current raw position (sync_read returns a dict)
-        positions = bus.sync_read("Present_Position", "gripper", normalize=False)
+        try:
+            positions = bus.sync_read("Present_Position", "gripper", normalize=False, num_retry=1)
+        except Exception as e:
+            if _is_serial_io_error(e):
+                raise RuntimeError(f"Serial I/O error while reading gripper on {port}: {e}") from e
+            raise
         current = positions["gripper"]
         offset = 200  # ~200 encoder steps is a small but visible movement
 
@@ -122,16 +232,78 @@ def _wiggle_gripper_sync(port: str) -> None:
             )
 
         for _ in range(3):
-            bus.write("Goal_Position", "gripper", current + offset, normalize=False)
+            _write_gripper_goal(bus, port, current + offset)
             time.sleep(0.3)
-            bus.write("Goal_Position", "gripper", current - offset, normalize=False)
+            _write_gripper_goal(bus, port, current - offset)
             time.sleep(0.3)
 
         # Return to original position
-        bus.write("Goal_Position", "gripper", current, normalize=False)
+        _write_gripper_goal(bus, port, current)
         time.sleep(0.3)
     finally:
-        bus.disconnect()
+        if connected:
+            try:
+                bus.disconnect()
+            except Exception:
+                logger.exception("Failed to disconnect gripper bus cleanly")
+
+
+def _wiggle_gripper_worker(port: str, result_queue: mp.Queue) -> None:
+    try:
+        _wiggle_gripper_sync(port)
+        result_queue.put({"ok": True})
+    except Exception as e:
+        result_queue.put(
+            {
+                "ok": False,
+                "message": str(e),
+                "traceback": tb.format_exc(),
+                "hint": _get_error_hint(e),
+            }
+        )
+
+
+def _stop_wiggle_process_sync(process: mp.Process) -> None:
+    if not process.is_alive():
+        return
+
+    process.terminate()
+    process.join(2.0)
+    if process.is_alive():
+        process.kill()
+        process.join(1.0)
+
+
+async def _run_wiggle_gripper(port: str, timeout: float = 15.0) -> None:
+    """Run wiggle in a child process so timeout/cancel can release the serial port."""
+    result_queue: mp.Queue = mp.Queue()
+    process = mp.Process(target=_wiggle_gripper_worker, args=(port, result_queue), daemon=True)
+
+    try:
+        process.start()
+        await asyncio.to_thread(process.join, timeout)
+
+        if process.is_alive():
+            _stop_wiggle_process_sync(process)
+            raise asyncio.TimeoutError
+
+        try:
+            result = await asyncio.to_thread(result_queue.get, True, 1.0)
+        except Empty:
+            if process.exitcode == 0:
+                return
+            raise RuntimeError(f"Wiggle worker exited with code {process.exitcode}")
+
+        if not result.get("ok"):
+            raise WiggleWorkerError(
+                result.get("message") or "Unknown wiggle worker error",
+                traceback=result.get("traceback") or "",
+                hint=result.get("hint"),
+            )
+    finally:
+        _stop_wiggle_process_sync(process)
+        result_queue.close()
+        result_queue.join_thread()
 
 
 @router.post("/wiggle")
@@ -139,12 +311,11 @@ async def wiggle_gripper(request: WiggleRequest):
     """Wiggle the gripper on a port so the user can identify which arm it is."""
     from backend.services.port_lock_manager import PortInUseError, port_lock_manager
 
+    acquired = False
     try:
-        async with port_lock_manager.hold([request.port], owner="wiggle"):
-            await asyncio.wait_for(
-                asyncio.to_thread(_wiggle_gripper_sync, request.port),
-                timeout=15.0,
-            )
+        await port_lock_manager.acquire([request.port], owner="wiggle", mode="direct")
+        acquired = True
+        await _run_wiggle_gripper(request.port, timeout=15.0)
         return {"message": f"Wiggled gripper on {request.port}"}
     except PortInUseError as e:
         raise HTTPException(
@@ -163,6 +334,16 @@ async def wiggle_gripper(request: WiggleRequest):
                 "hint": "The arm may not be powered on or responding.",
             },
         )
+    except WiggleWorkerError as e:
+        logger.error("Failed to wiggle gripper in worker process\n%s", e.traceback)
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "message": f"Failed to wiggle gripper: {e}",
+                "traceback": e.traceback,
+                "hint": e.hint,
+            },
+        )
     except Exception as e:
         traceback_str = tb.format_exc()
         logger.exception("Failed to wiggle gripper")
@@ -174,6 +355,12 @@ async def wiggle_gripper(request: WiggleRequest):
                 "hint": _get_error_hint(e),
             },
         )
+    finally:
+        if acquired:
+            try:
+                await asyncio.shield(port_lock_manager.release([request.port]))
+            except Exception:
+                logger.exception("Failed to release wiggle port lock for %s", request.port)
 
 
 # ---------------------------------------------------------------------------
@@ -190,8 +377,13 @@ def _camera_worker(index: int, queue: mp.Queue, stop_event: mp.Event) -> None:
     if not cap.isOpened():
         # Camera unavailable (e.g. held by teleoperation subprocess) — exit cleanly
         return
+    # Two USB cameras can exceed bus bandwidth when OpenCV defaults to an
+    # uncompressed format. MJPG keeps preview bandwidth low enough for parallel
+    # wrist/global camera streams on typical USB hubs.
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    cap.set(cv2.CAP_PROP_FPS, 15)
     while not stop_event.is_set():
         ret, frame = cap.read()
         if ret:
@@ -266,14 +458,15 @@ class _CameraStream:
         self._running = False
         if self._stop_event is not None:
             self._stop_event.set()
-        if self._process is not None:
+        process = self._process
+        self._process = None
+        if process is not None:
             # Give the process a brief moment to exit cleanly, then kill it.
             # Use a short timeout (0.5s) to avoid blocking threads/event loop.
-            self._process.join(timeout=0.5)
-            if self._process.is_alive():
-                self._process.kill()
-                self._process.join(timeout=1)
-            self._process = None
+            process.join(timeout=0.5)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=1)
         self._frame = None
 
     @property
