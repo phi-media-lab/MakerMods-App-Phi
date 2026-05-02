@@ -4,6 +4,7 @@ __pycache__/
 *.pyo
 
 # Node
+node_modules
 node_modules/
 
 # Next.js

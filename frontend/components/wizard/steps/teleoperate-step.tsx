@@ -40,6 +40,7 @@ export function TeleoperateStep() {
   const [showLogs, setShowLogs] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showCameras, setShowCameras] = useState(false);
+  const [displayData, setDisplayData] = useState(false);
   const [teleopArm, setTeleopArm] = useState<TeleoperationArm>("both");
   const [baseConnected, setBaseConnected] = useState(false);
   const priorComplete = allPriorStepsComplete(4);
@@ -71,12 +72,12 @@ export function TeleoperateStep() {
             setErrorMsg(status.error_message || "Process exited with an error");
             setShowLogs(true);
             // Ensure port locks are released even if _collect_logs hasn't finished cleanup
-            services.stopTeleoperation(processId).catch(() => {});
+            services.stopProcess(processId).catch(() => {});
             stopPolling();
           } else if (status.state === "stopped") {
             setTeleState("stopped");
             // Ensure port locks are released
-            services.stopTeleoperation(processId).catch(() => {});
+            services.stopProcess(processId).catch(() => {});
             stopPolling();
           }
         } catch {
@@ -108,7 +109,7 @@ export function TeleoperateStep() {
       // Release any MJPEG camera streams so the subprocess can access them
       await services.stopCameraStreams().catch(() => {});
       const res = await services.startTeleoperation(
-        false,
+        displayData,
         state.robotMode === "bimanual" ? teleopArm : "both"
       );
       dispatch({ type: "SET_TELE_PROCESS_ID", id: res.process_id });
@@ -241,6 +242,18 @@ export function TeleoperateStep() {
               </div>
             </div>
           )}
+
+          <div className="flex items-center gap-3">
+            <Switch
+              id="teleop-display-data"
+              checked={displayData}
+              onCheckedChange={setDisplayData}
+              disabled={isRunning || isStarting}
+            />
+            <Label htmlFor="teleop-display-data">
+              Open Rerun visualization while teleoperating
+            </Label>
+          </div>
 
           {/* Running state */}
           {isRunning && (

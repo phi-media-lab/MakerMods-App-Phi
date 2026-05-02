@@ -114,11 +114,12 @@ class ProcessManager:
                 f"environment where lerobot is installed. Current Python: {sys.executable}"
             ) from exc
 
-        # Send a few newlines to satisfy any interactive prompts, then close stdin
+        # Send a few newlines to satisfy startup prompts like
+        # "Press ENTER to use provided calibration file". Keep stdin open after
+        # that: long-running LeRobot commands can treat EOF as a stop signal.
         if process.stdin:
             process.stdin.write(b"\n\n\n")
             await process.stdin.drain()
-            process.stdin.close()
 
         process_info = ProcessInfo(process, process_type)
 

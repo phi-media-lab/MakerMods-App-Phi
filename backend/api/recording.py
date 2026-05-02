@@ -136,7 +136,8 @@ async def start_recording(request: RecordingRequest):
 
         # Build and start command
         command = build_recording_command(config, request)
-        process_id = await process_manager.start_process(command, "recording")
+        env = None if request.display_data else {"RERUN": "off"}
+        process_id = await process_manager.start_process(command, "recording", env=env)
 
         # Register process→ports mapping for release on stop
         await port_lock_manager.register_process(process_id, ports)
